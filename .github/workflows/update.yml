@@ -1,0 +1,76 @@
+name: Update data and publish
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 5 * *"   # 06:00 UTC on the 5th of each month, after Smogon posts last month's stats
+  workflow_dispatch:       # lets you run it any time from the Actions tab
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/requirements.txt
+
+      - name: Install Python packages
+        run: pip install -r scripts/requirements.txt
+
+      - name: Run the tests
+        run: python -m unittest discover -s tests -v
+
+      # On the monthly schedule, a manual run, or the very first push
+      - name: Refresh Pokémon data from PokéAPI
+        if: github.event_name != 'push' || hashFiles('data/usage.json') == ''
+        run: python scripts/fetch_pokeapi.py
+
+      - name: Download competitive usage from Smogon
+        if: github.event_name != 'push' || hashFiles('data/usage.json') == ''
+        run: python scripts/fetch_usage.py
+
+      - name: Rebuild the sky if the Pokémon data changed
+        run: python scripts/build_sky.py
+
+      - name: Save updated data to the repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then
+            echo "No data changes."
+          else
+            git commit -m "Update data ($(date -u +%Y-%m-%d))"
+            git push
+          fi
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
